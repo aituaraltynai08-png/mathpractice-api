@@ -48,6 +48,13 @@ def seed():
     db.add_all([p4, p5])
     db.flush()
 
+    # a problem with a graph (id 6), hard level of "Linear equations"
+    p6 = Problem(topic_id=equations.id, question="The graph shows y = 2x - 4. At what x does it cross the x-axis?",
+                 answer="2", difficulty="hard", points=20, max_attempts=3, graph="2*x - 4",
+                 hint="On the x-axis y = 0, so solve 2x - 4 = 0")
+    db.add(p6)
+    db.flush()
+
     now = datetime.now(timezone.utc)
     db.add_all([
         # open homework: due in a week

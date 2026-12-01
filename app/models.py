@@ -70,6 +70,8 @@ class Problem(Base):
     points: Mapped[int] = mapped_column(Integer, default=10)
     max_attempts: Mapped[int] = mapped_column(Integer, default=3)
     hint: Mapped[Optional[str]] = mapped_column(Text)
+    # optional function to draw next to the problem, e.g. "2*x - 4"
+    graph: Mapped[Optional[str]] = mapped_column(String(100))
     # a problem can be part of one assignment (or none)
     assignment_id: Mapped[Optional[int]] = mapped_column(ForeignKey("assignments.id", ondelete="SET NULL"))
 

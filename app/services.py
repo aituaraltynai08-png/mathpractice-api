@@ -430,7 +430,7 @@ def student_problems(db: Session, topic_id: int, student_id: int):
             status = "available"
         result.append({"id": p.id, "question": p.question, "difficulty": p.difficulty, "points": p.points,
                        "status": status, "attempts_used": used, "max_attempts": p.max_attempts,
-                       "assignment_id": p.assignment_id})
+                       "assignment_id": p.assignment_id, "graph": p.graph})
     return result
 
 

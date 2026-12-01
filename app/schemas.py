@@ -86,6 +86,8 @@ class EnrollmentOut(FromDB):
 
 
 # ----- problems -----
+GRAPH_PATTERN = r"^[0-9a-z+\-*/^(). ]+$"  # numbers, x, + - * / ^, brackets, sin, sqrt...
+
 class ProblemCreate(BaseModel):
     question: str = Field(min_length=5, max_length=500)
     answer: str = Field(min_length=1, max_length=100)
@@ -93,6 +95,8 @@ class ProblemCreate(BaseModel):
     points: int = Field(default=10, ge=1, le=100)
     max_attempts: int = Field(default=3, ge=1, le=5)
     hint: Optional[str] = Field(default=None, max_length=300)
+    graph: Optional[str] = Field(default=None, max_length=100, pattern=GRAPH_PATTERN,
+                                 examples=["2*x - 4"])
 
 
 class ProblemUpdate(BaseModel):
@@ -102,6 +106,7 @@ class ProblemUpdate(BaseModel):
     points: Optional[int] = Field(default=None, ge=1, le=100)
     max_attempts: Optional[int] = Field(default=None, ge=1, le=5)
     hint: Optional[str] = Field(default=None, max_length=300)
+    graph: Optional[str] = Field(default=None, max_length=100, pattern=GRAPH_PATTERN)
 
 
 class ProblemOut(FromDB):
@@ -112,6 +117,7 @@ class ProblemOut(FromDB):
     difficulty: Difficulty
     points: int
     max_attempts: int
+    graph: Optional[str] = None
 
 
 # ----- attempts -----
@@ -253,3 +259,4 @@ class StudentProblem(BaseModel):
     attempts_used: int
     max_attempts: int
     assignment_id: Optional[int]
+    graph: Optional[str] = None
