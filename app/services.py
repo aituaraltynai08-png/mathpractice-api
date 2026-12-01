@@ -8,28 +8,22 @@ from sqlalchemy.orm import Session
 from app.auth import create_access_token, hash_password, verify_password
 from app.models import Assignment, Attempt, Enrollment, Problem, Topic, User
 
-# share of points for the 1st, 2nd, 3rd try; later tries get 25%
 POINTS_BY_TRY = {1: 1.0, 2: 0.75, 3: 0.5}
-LATE_PENALTY = 0.5  # answers after the assignment deadline get half points
+LATE_PENALTY = 0.5  
 LEVELS = ["easy", "medium", "hard"]
 
 
 def now():
     return datetime.now(timezone.utc)
 
-
 def as_utc(moment: datetime) -> datetime:
-    # a date without a time zone is treated as UTC
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
-
-# ================= users =================
 def get_user(db: Session, user_id: int):
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail=f"User {user_id} not found")
     return user
-
 
 def check_role(db: Session, user_id: int, role: str):
     user = get_user(db, user_id)
@@ -37,14 +31,12 @@ def check_role(db: Session, user_id: int, role: str):
         raise HTTPException(status_code=403, detail=f"Only a {role} can do this")
     return user
 
-
 def ensure_email_free(db: Session, email: str, exclude_id=None):
     stmt = select(User).where(User.email == email)
     if exclude_id is not None:
         stmt = stmt.where(User.id != exclude_id)
     if db.scalar(stmt):
         raise HTTPException(status_code=409, detail="Email is already registered")
-
 
 def check_self(current_user, user_id: int):
     if current_user.id != user_id:
@@ -56,8 +48,6 @@ def check_self_or_teacher(current_user, user_id: int):
     if current_user.role == "student" and current_user.id != user_id:
         raise HTTPException(status_code=403, detail="Students can see only their own data")
 
-
-# ================= auth =================
 def register_user(db: Session, data):
     email = data.email.lower()
     ensure_email_free(db, email)
@@ -71,7 +61,6 @@ def register_user(db: Session, data):
 
 def login(db: Session, data):
     user = db.scalar(select(User).where(User.email == data.email.lower()))
-    # same message for "no such email" and "wrong password", so nobody can guess emails
     if user is None or not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password",
                             headers={"WWW-Authenticate": "Bearer"})
@@ -100,7 +89,6 @@ def update_user(db: Session, user_id: int, current_user, data):
     db.refresh(user)
     return user
 
-
 def delete_user(db: Session, user_id: int, current_user):
     user = get_user(db, user_id)
     check_self(current_user, user_id)
@@ -109,14 +97,11 @@ def delete_user(db: Session, user_id: int, current_user):
     db.delete(user)  # a student's attempts and enrollments are deleted with them (cascade)
     db.commit()
 
-
-# ================= topics =================
 def get_topic(db: Session, topic_id: int):
     topic = db.get(Topic, topic_id)
     if topic is None:
         raise HTTPException(status_code=404, detail=f"Topic {topic_id} not found")
     return topic
-
 
 def get_own_topic(db: Session, topic_id: int, teacher_id: int):
     topic = get_topic(db, topic_id)
@@ -125,14 +110,12 @@ def get_own_topic(db: Session, topic_id: int, teacher_id: int):
         raise HTTPException(status_code=403, detail="Only the author of the topic can change it")
     return topic
 
-
 def ensure_title_free(db: Session, teacher_id: int, title: str, exclude_id=None):
     stmt = select(Topic).where(Topic.teacher_id == teacher_id, func.lower(Topic.title) == title.lower())
     if exclude_id is not None:
         stmt = stmt.where(Topic.id != exclude_id)
     if db.scalar(stmt):
         raise HTTPException(status_code=409, detail="You already have a topic with this title")
-
 
 def create_topic(db: Session, teacher_id: int, data):
     check_role(db, teacher_id, "teacher")
@@ -143,7 +126,6 @@ def create_topic(db: Session, teacher_id: int, data):
     db.refresh(topic)
     return topic
 
-
 def list_topics(db: Session, grade, search, published):
     stmt = select(Topic).order_by(Topic.id)
     if grade is not None:
@@ -153,7 +135,6 @@ def list_topics(db: Session, grade, search, published):
     if published is not None:
         stmt = stmt.where(Topic.is_published == published)
     return db.scalars(stmt).all()
-
 
 def update_topic(db: Session, topic_id: int, teacher_id: int, data):
     topic = get_own_topic(db, topic_id, teacher_id)
@@ -168,14 +149,12 @@ def update_topic(db: Session, topic_id: int, teacher_id: int, data):
     db.refresh(topic)
     return topic
 
-
 def delete_topic(db: Session, topic_id: int, teacher_id: int):
     topic = get_own_topic(db, topic_id, teacher_id)
     if topic.problems:
         raise HTTPException(status_code=409, detail="Topic has problems. Delete them first")
     db.delete(topic)
     db.commit()
-
 
 def publish_topic(db: Session, topic_id: int, teacher_id: int):
     topic = get_own_topic(db, topic_id, teacher_id)
@@ -188,12 +167,9 @@ def publish_topic(db: Session, topic_id: int, teacher_id: int):
     db.refresh(topic)
     return topic
 
-
-# ================= enrollments =================
 def find_enrollment(db: Session, student_id: int, topic_id: int):
     return db.scalar(select(Enrollment).where(Enrollment.student_id == student_id,
                                               Enrollment.topic_id == topic_id))
-
 
 def enroll(db: Session, topic_id: int, student_id: int):
     topic = get_topic(db, topic_id)
@@ -213,8 +189,6 @@ def list_topic_students(db: Session, topic_id: int, teacher_id: int):
     topic = get_own_topic(db, topic_id, teacher_id)
     return [e.student for e in topic.enrollments]
 
-
-# ================= problems =================
 def create_problem(db: Session, topic_id: int, teacher_id: int, data):
     topic = get_own_topic(db, topic_id, teacher_id)
     if any(p.question.lower() == data.question.lower() for p in topic.problems):
@@ -268,8 +242,6 @@ def delete_problem(db: Session, problem_id: int, teacher_id: int):
     db.delete(problem)
     db.commit()
 
-
-# ================= solving =================
 def answers_match(given: str, correct: str) -> bool:
     # numbers: "5" == "5.0"; text: ignore case and spaces
     try:
