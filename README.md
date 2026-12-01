@@ -4,8 +4,8 @@ A math practice platform for grades 5–11. Teachers create topics and problems,
 with deadlines. Students register, enroll in topics, unlock levels (easy -> medium -> hard), solve problems
 with instant checking, and track their progress.
 
-**Live app:** https://YOUR-FRONTEND.onrender.com
-**API docs:** https://YOUR-BACKEND.onrender.com/docs
+**Live app:** https://mathpractice-web.onrender.com
+**API docs:** https://mathpractice-api.onrender.com/docs
 
 Demo users (password `password123`): `teacher@mail.kz`, `teacher2@mail.kz`, `student1@mail.kz`, `student2@mail.kz`.
 The free server sleeps when unused, so the first request can take about a minute.
