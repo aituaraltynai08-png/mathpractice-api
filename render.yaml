@@ -23,11 +23,8 @@ services:
         generateValue: true          # Render creates a long random secret
       - key: ACCESS_TOKEN_EXPIRE_MINUTES
         value: "60"
-      - key: FRONTEND_URL            # for CORS
-        fromService:
-          type: web
-          name: mathpractice-web
-          property: host
+      - key: FRONTEND_URL
+        value: mathpractice-web.onrender.com
 
   # ----- frontend (static HTML/CSS/JS) -----
   - type: web
@@ -38,8 +35,5 @@ services:
     buildCommand: echo "window.API_URL = 'https://${API_HOST}';" > config.js
     staticPublishPath: ./
     envVars:
-      - key: API_HOST
-        fromService:
-          type: web
-          name: mathpractice-api
-          property: host
+       - key: API_HOST
+         value: mathpractice-api.onrender.com
