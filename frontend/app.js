@@ -98,6 +98,26 @@ function drawGraphs() {
   });
 }
 
+const LEVEL_NAMES = { easy: "Easy", medium: "Medium", hard: "Hard" };
+function level(d) { return `<span class="level ${d}">${LEVEL_NAMES[d] || d}</span>`; }
+
+function bar(done, total) {
+  const pct = total ? Math.round(100 * done / total) : 0;
+  return `<div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
+    <span style="width:${pct}%"></span></div>`;
+}
+
+function topicCard(t, extra = "") {
+  return `<a class="card" href="#/topic/${t.id}">
+    <span class="grade">${t.grade}<small>grade</small></span>
+    <span class="card-body">
+      <span class="card-title">${esc(t.title)}</span>
+      ${t.description ? `<span class="meta">${esc(t.description)}</span>` : ""}
+      <span class="meta">${plural(t.problem_count, "problem")}</span>
+      ${extra}
+    </span></a>`;
+}
+
 function tag([text, kind]) { return `<span class="tag ${kind}">${text}</span>`; }
 
 
@@ -218,20 +238,25 @@ async function viewTopics() {
   const options = ["", 5, 6, 7, 8, 9, 10, 11].map(g =>
     `<option value="${g}" ${String(g) === grade ? "selected" : ""}>${g ? `Grade ${g}` : "All grades"}</option>`).join("");
 
+  const intro = me ? "" : `
+    <section class="intro">
+      <p>Solve math problems for grades 5–11 and get the result right away: a hint after a mistake,
+        points for a correct answer, and new levels as you go.</p>
+      <div class="actions"><a class="button" href="#/login">Log in or create an account</a></div>
+    </section>`;
+
   app.innerHTML = `
     <h1>Topics</h1>
-    <p class="lead">Pick a topic, enroll, and solve its problems from easy to hard.</p>
-    <label style="max-width:200px">Grade
-      <select onchange="location.hash = this.value ? '#/topics?grade=' + this.value : '#/topics'">${options}</select>
-    </label>
-    <ul class="rows">
-      ${topics.map(t => `
-        <li><div class="row-head">
-          <a class="row-title" href="#/topic/${t.id}">${esc(t.title)}</a>
-          <span class="meta">Grade ${t.grade}, ${plural(t.problem_count, "problem")}</span>
-        </div>${t.description ? `<div class="meta">${esc(t.description)}</div>` : ""}</li>`).join("")
-      || `<li class="empty">No published topics yet.</li>`}
-    </ul>`;
+    ${intro}
+    <div class="toolbar">
+      <p class="lead">Pick a topic, enroll, and solve its problems from easy to hard.</p>
+      <label>Grade
+        <select onchange="location.hash = this.value ? '#/topics?grade=' + this.value : '#/topics'">${options}</select>
+      </label>
+    </div>
+    <div class="cards">
+      ${topics.map(t => topicCard(t)).join("") || `<p class="empty">No published topics yet.</p>`}
+    </div>`;
 }
 
 
@@ -263,7 +288,7 @@ async function publicTopic(topic) {
   return `<h2>Problems</h2>${hint}
     <ul class="rows">${problems.map((p, i) => `
       <li><div class="row-head"><span class="num">№ ${i + 1}</span>
-        <span>${esc(p.question)}</span><span class="meta">${p.difficulty}, ${p.points} points</span></div>
+        <span>${esc(p.question)}</span>${level(p.difficulty)}<span class="meta">${p.points} points</span></div>
         ${graphBox(p.graph)}</li>`).join("")
       || `<li class="empty">No problems yet.</li>`}</ul>`;
 }
@@ -286,19 +311,20 @@ async function studentTopic(topic) {
   return `<h2>Your problems</h2>
     <p class="lead">Medium problems open after all easy ones are solved, hard ones after medium.</p>
     <ul class="rows">${problems.map((p, i) => {
-      const result = lastResult && lastResult.problemId === p.id
-        ? `<p class="msg ${lastResult.kind}">${esc(lastResult.text)}</p>` : "";
+      const fresh = lastResult && lastResult.problemId === p.id;
+      const result = fresh ? `<p class="msg ${lastResult.kind}">${esc(lastResult.text)}</p>` : "";
       const form = p.status === "available" ? `
         <form class="answer" onsubmit="submitAnswer(event, ${p.id})">
           <input name="answer" required placeholder="Your answer" aria-label="Answer to problem ${i + 1}">
           <button>Check</button>
         </form>` : "";
-      return `<li>
+      const flash = fresh && lastResult.kind === "ok" ? " class=\"just-solved\"" : "";
+      return `<li${flash}>
         <div class="row-head"><span class="num">№ ${i + 1}</span>
           <span>${esc(p.question)}</span></div>
         ${p.status === "locked" ? "" : graphBox(p.graph)}
         <div class="row-head meta">
-          ${tag(PROBLEM_STATUS[p.status])} <span>${p.difficulty}, ${p.points} points</span>
+          ${tag(PROBLEM_STATUS[p.status])} ${level(p.difficulty)} <span>${p.points} points</span>
           <span>attempts ${p.attempts_used} of ${p.max_attempts}</span>
           ${p.assignment_id ? `<span>homework</span>` : ""}
         </div>${form}${result}</li>`;
@@ -350,7 +376,7 @@ async function teacherTopic(topic) {
       ${problems.map((p, i) => {
         const s = stats.problems.find(x => x.problem_id === p.id) || {};
         const graph = p.graph ? `<div class="meta">graph: y = ${esc(p.graph)}</div>` : "";
-        return `<tr><td>${i + 1}</td><td>${esc(p.question)}${graph}</td><td>${p.difficulty}</td>
+        return `<tr><td>${i + 1}</td><td>${esc(p.question)}${graph}</td><td>${level(p.difficulty)}</td>
           <td>${s.students_tried ?? 0}</td><td>${s.students_solved ?? 0}</td><td>${s.success_rate ?? 0}%</td>
           <td><button class="quiet" onclick="deleteProblem(${p.id})">Delete</button></td></tr>`;
       }).join("") || `<tr><td colspan="7" class="empty">No problems yet. Add the first one below.</td></tr>`}
@@ -469,7 +495,7 @@ async function leaderboard(topicId) {
   if (rows.length === 0) return "";
   return `<h2>Leaderboard</h2><div class="table-wrap"><table>
     <tr><th>Place</th><th>Student</th><th>Points</th><th>Solved</th></tr>
-    ${rows.map(r => `<tr><td>${r.rank}</td><td>${esc(r.name)}</td><td>${r.score}</td><td>${r.solved}</td></tr>`).join("")}
+    ${rows.map(r => `<tr${r.rank <= 3 ? ` class="top top-${r.rank}"` : ""}><td><span class="place">${r.rank}</span></td><td>${esc(r.name)}</td><td>${r.score}</td><td>${r.solved}</td></tr>`).join("")}
   </table></div>`;
 }
 
@@ -497,16 +523,17 @@ async function studentDashboard() {
         <a class="row-title" href="#/topic/${h.topic_id}">${esc(h.title)}</a>
         ${tag(HOMEWORK_STATUS[h.status])}
         <span class="meta">due ${fmtDate(h.due_at)}, solved ${h.solved} of ${h.total}</span>
-      </div></li>`).join("") || `<li class="empty">No homework yet.</li>`}
+      </div>${bar(h.solved, h.total)}</li>`).join("") || `<li class="empty">No homework yet.</li>`}
     </ul>
 
     <h2>My topics</h2>
-    <div class="table-wrap"><table>
-      <tr><th>Topic</th><th>Solved</th><th>Points</th></tr>
-      ${progress.topics.map(t => `<tr><td><a href="#/topic/${t.topic_id}">${esc(t.title)}</a></td>
-        <td>${t.solved} of ${t.total_problems}</td><td>${t.score} of ${t.max_score}</td></tr>`).join("")
-        || `<tr><td colspan="3" class="empty">You haven't enrolled yet. <a href="#/topics">Choose a topic</a>.</td></tr>`}
-    </table></div>`;
+    <ul class="rows">${progress.topics.map(t => `
+      <li><div class="row-head">
+        <a class="row-title" href="#/topic/${t.topic_id}">${esc(t.title)}</a>
+        <span class="meta">solved ${t.solved} of ${t.total_problems}, ${t.score} of ${t.max_score} points</span>
+      </div>${bar(t.solved, t.total_problems)}</li>`).join("")
+      || `<li class="empty">You haven't enrolled yet. <a href="#/topics">Choose a topic</a>.</li>`}
+    </ul>`;
 }
 
 async function teacherDashboard() {
@@ -514,13 +541,10 @@ async function teacherDashboard() {
   app.innerHTML = `
     <h1>My topics</h1>
     <p class="lead">Create a topic, add problems, then publish it so students can enroll.</p>
-    <ul class="rows">${topics.map(t => `
-      <li><div class="row-head">
-        <a class="row-title" href="#/topic/${t.id}">${esc(t.title)}</a>
-        ${t.is_published ? tag(["Published", "ok"]) : tag(["Draft", "warn"])}
-        <span class="meta">Grade ${t.grade}, ${plural(t.problem_count, "problem")}</span>
-      </div></li>`).join("") || `<li class="empty">No topics yet. Create your first one below.</li>`}
-    </ul>
+    <div class="cards">
+      ${topics.map(t => topicCard(t, t.is_published ? tag(["Published", "ok"]) : tag(["Draft", "warn"]))).join("")
+        || `<p class="empty">No topics yet. Create your first one below.</p>`}
+    </div>
 
     <h2>Create a topic</h2>
     <form class="panel form-grid" onsubmit="createTopic(event)">

@@ -172,6 +172,113 @@ th { font-size: 14px; color: var(--muted); font-weight: 500; }
 .graph .domain, .graph .tick line { stroke: var(--line); }
 .graph .origin { stroke: var(--muted); }
 
+/* ----- intro for guests ----- */
+.intro {
+  margin: 8px 0 24px;
+  padding: 16px 20px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--ink);
+  border-radius: 0 8px 8px 0;
+  max-width: 640px;
+}
+.intro p { margin: 0; }
+.button {
+  display: inline-block;
+  padding: 8px 16px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; justify-content: space-between; margin-bottom: 16px; }
+.toolbar .lead { margin: 0; }
+.toolbar label { width: 180px; }
+
+/* ----- topic cards: a grade "stamp" + the topic ----- */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+  margin: 8px 0 16px;
+}
+.card {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 16px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color .15s, transform .15s;
+}
+.card:hover { border-color: var(--ink); transform: translateY(-2px); }
+.grade {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+}
+.grade small { font-size: 10px; font-weight: 500; margin-top: -10px; }
+.card-body { display: grid; gap: 4px; }
+.card-title { font-weight: 600; font-size: 17px; color: var(--ink); }
+
+/* ----- difficulty levels ----- */
+.level {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.level.easy { background: #e3f4ea; color: #1d6b42; }
+.level.medium { background: #fdf0d5; color: #8a5a00; }
+.level.hard { background: #fbe1e3; color: #a3263a; }
+
+/* ----- progress bars ----- */
+.bar {
+  height: 8px;
+  margin-top: 8px;
+  max-width: 420px;
+  background: var(--grid);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.bar span { display: block; height: 100%; background: var(--ok); border-radius: 999px; }
+
+/* ----- leaderboard top places ----- */
+.place {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font-weight: 700;
+}
+.top-1 .place { background: #f6d77b; color: #6b4e00; }
+.top-2 .place { background: #dfe4ec; color: #3c4658; }
+.top-3 .place { background: #efc9a6; color: #6e3d14; }
+
+/* ----- a short green flash after a correct answer ----- */
+@media (prefers-reduced-motion: no-preference) {
+  .just-solved { animation: solved 1.2s ease-out; }
+}
+@keyframes solved {
+  from { background: #d7f2e1; }
+  to { background: transparent; }
+}
+
 @media (max-width: 560px) {
   .sheet { padding-left: 20px; margin-top: 12px; }
   h1 { font-size: 28px; }
