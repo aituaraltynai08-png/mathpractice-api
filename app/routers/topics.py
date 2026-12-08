@@ -7,13 +7,19 @@ from app import services
 from app.auth import get_current_user
 from app.database import get_db
 from app.models import User
-from app.schemas import (Difficulty, EnrollmentOut, LeaderboardEntry, ProblemCreate, ProblemOut,
+from app.schemas import (Difficulty, EnrollmentOut, GradeInfo, LeaderboardEntry, ProblemCreate, ProblemOut,
                          StudentProblem, TopicCreate, TopicOut, TopicStats, TopicUpdate, UserOut)
 
 router = APIRouter(prefix="/topics", tags=["Topics"])
 
 
 # ----- public: anyone can browse topics -----
+@router.get("/grades", response_model=list[GradeInfo])
+def list_grades(db: Session = Depends(get_db)):
+    """Grades 5-11: what is studied and how many topics there are."""
+    return services.list_grades(db)
+
+
 @router.get("", response_model=list[TopicOut])
 def list_topics(grade: Optional[int] = Query(None, ge=5, le=11), search: Optional[str] = None,
                 published: Optional[bool] = None, db: Session = Depends(get_db)):

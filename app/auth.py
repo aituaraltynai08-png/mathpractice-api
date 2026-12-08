@@ -49,3 +49,11 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_
     if user is None:
         raise unauthorized("User no longer exists")
     return user
+
+
+def get_optional_user(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+                      db: Session = Depends(get_db)):
+    """Like get_current_user, but a guest (no token) gets None instead of 401."""
+    if credentials is None:
+        return None
+    return get_current_user(credentials, db)

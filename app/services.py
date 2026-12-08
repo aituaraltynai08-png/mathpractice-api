@@ -1,12 +1,18 @@
 # Business logic. Routers only call these functions; all rules live here.
-from datetime import datetime, timezone
+import re
+import secrets
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from fractions import Fraction
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import HTTPException
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.orm import Session
 
 from app.auth import create_access_token, hash_password, verify_password
-from app.models import Assignment, Attempt, Enrollment, Problem, Topic, User
+from app.models import (Assignment, Attempt, ClassMember, Enrollment, Lesson, Problem, QuizQuestion,
+                        QuizResult, SchoolClass, Topic, User)
 
 POINTS_BY_TRY = {1: 1.0, 2: 0.75, 3: 0.5}
 LATE_PENALTY = 0.5  
@@ -126,6 +132,15 @@ def create_topic(db: Session, teacher_id: int, data):
     db.refresh(topic)
     return topic
 
+def list_grades(db: Session):
+    """Grades 5-11 with a short description and the number of published topics."""
+    from app.curriculum import GRADES
+    counts = dict(db.execute(select(Topic.grade, func.count(Topic.id)).where(Topic.is_published)
+                             .group_by(Topic.grade)).all())
+    return [{"grade": grade, "about": GRADES.get(grade, {}).get("about", ""), "topic_count": counts.get(grade, 0)}
+            for grade in range(5, 12)]
+
+
 def list_topics(db: Session, grade, search, published):
     stmt = select(Topic).order_by(Topic.id)
     if grade is not None:
@@ -242,12 +257,18 @@ def delete_problem(db: Session, problem_id: int, teacher_id: int):
     db.delete(problem)
     db.commit()
 
+def clean_answer(text: str) -> str:
+    # "−3" (typographic minus) -> "-3", "2,5" -> "2.5", spaces removed
+    return text.strip().lower().replace("−", "-").replace(",", ".").replace(" ", "")
+
+
 def answers_match(given: str, correct: str) -> bool:
-    # numbers: "5" == "5.0"; text: ignore case and spaces
+    # numbers and fractions: "5" == "5.0", "3/4" == "0.75"; text: ignore case and spaces
+    given, correct = clean_answer(given), clean_answer(correct)
     try:
-        return float(given) == float(correct)
-    except ValueError:
-        return given.strip().lower() == correct.strip().lower()
+        return Fraction(given) == Fraction(correct)
+    except (ValueError, ZeroDivisionError):
+        return given == correct
 
 
 def submit_attempt(db: Session, problem_id: int, student_id: int, data):
@@ -471,7 +492,10 @@ def create_assignment(db: Session, topic_id: int, teacher_id: int, data):
                                 detail=f"Problem {problem_id} is already in assignment {problem.assignment_id}")
         problems.append(problem)
 
-    assignment = Assignment(topic_id=topic.id, title=data.title, due_at=data.due_at, problems=problems)
+    if data.class_id is not None:
+        get_own_class(db, data.class_id, teacher_id)       # 404 / 403
+    assignment = Assignment(topic_id=topic.id, title=data.title, due_at=data.due_at, problems=problems,
+                            class_id=data.class_id)
     db.add(assignment)
     db.commit()
     db.refresh(assignment)
@@ -526,22 +550,473 @@ def student_assignments(db: Session, student_id: int, current_user):
         raise HTTPException(status_code=400, detail="This user is not a student")
     solved_ids = solved_problem_ids(db, student_id)
     result = []
+    for assignment in visible_assignments(student):
+        status, solved, total = assignment_status(assignment, student_id, solved_ids)
+        result.append({"assignment_id": assignment.id, "title": assignment.title,
+                       "topic_id": assignment.topic_id, "topic_title": assignment.topic.title,
+                       "class_id": assignment.class_id, "class_name": assignment.class_name, "due_at": assignment.due_at,
+                       "status": status, "solved": solved, "total": total})
+    return sorted(result, key=lambda a: a["due_at"])
+
+
+def visible_assignments(student) -> list:
+    """Homework a student gets: for the whole topic (if enrolled) or for one of their classes."""
+    found = {}
     for enrollment in student.enrollments:
         for assignment in enrollment.topic.assignments:
-            status, solved, total = assignment_status(assignment, student_id, solved_ids)
-            result.append({"assignment_id": assignment.id, "title": assignment.title,
-                           "topic_id": assignment.topic_id, "due_at": assignment.due_at,
-                           "status": status, "solved": solved, "total": total})
-    return sorted(result, key=lambda a: a["due_at"])
+            if assignment.class_id is None:
+                found[assignment.id] = assignment
+    for membership in student.memberships:
+        for assignment in membership.school_class.assignments:
+            found[assignment.id] = assignment
+    return list(found.values())
 
 
 def assignment_report(db: Session, assignment_id: int, teacher_id: int):
     assignment = get_own_assignment(db, assignment_id, teacher_id)
+    if assignment.school_class:
+        students = [m.student for m in assignment.school_class.members]
+    else:
+        students = [e.student for e in assignment.topic.enrollments]
     rows = []
-    for enrollment in assignment.topic.enrollments:
-        student = enrollment.student
+    for student in students:
         status, solved, total = assignment_status(assignment, student.id, solved_problem_ids(db, student.id))
         rows.append({"student_id": student.id, "name": student.name,
                      "status": status, "solved": solved, "total": total})
     return {"assignment_id": assignment.id, "title": assignment.title,
             "due_at": assignment.due_at, "students": rows}
+
+
+# ================= theory and video lessons =================
+YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def youtube_id(url: str) -> str:
+    """Takes any normal YouTube link and returns the 11-character video id."""
+    url = url.strip()
+    if YOUTUBE_ID.match(url):
+        return url
+    parsed = urlparse(url if "://" in url else "https://" + url)
+    host = parsed.netloc.lower().removeprefix("www.").removeprefix("m.")
+    candidate = ""
+    if host == "youtu.be":
+        candidate = parsed.path.strip("/").split("/")[0]
+    elif host in ("youtube.com", "youtube-nocookie.com", "music.youtube.com"):
+        if parsed.path == "/watch":
+            candidate = parse_qs(parsed.query).get("v", [""])[0]
+        else:
+            parts = parsed.path.strip("/").split("/")
+            if len(parts) >= 2 and parts[0] in ("embed", "shorts", "live", "v"):
+                candidate = parts[1]
+    if not YOUTUBE_ID.match(candidate):
+        raise HTTPException(status_code=400,
+                            detail="Paste a YouTube video link, e.g. https://www.youtube.com/watch?v=...")
+    return candidate
+
+
+def get_lesson(db: Session, lesson_id: int):
+    lesson = db.get(Lesson, lesson_id)
+    if lesson is None:
+        raise HTTPException(status_code=404, detail=f"Lesson {lesson_id} not found")
+    return lesson
+
+
+def get_own_lesson(db: Session, lesson_id: int, teacher_id: int):
+    lesson = get_lesson(db, lesson_id)
+    get_own_topic(db, lesson.topic_id, teacher_id)
+    return lesson
+
+
+def list_lessons(db: Session, topic_id: int):
+    return get_topic(db, topic_id).lessons
+
+
+def video_from_url(topic, url, lesson_id=None):
+    """Empty link = no video. Otherwise the id, and the same video can't be in a topic twice."""
+    if not url or not url.strip():
+        return None
+    video_id = youtube_id(url)
+    if any(l.video_id == video_id and l.id != lesson_id for l in topic.lessons):
+        raise HTTPException(status_code=409, detail="This video is already in the topic")
+    return video_id
+
+
+def add_lesson(db: Session, topic_id: int, teacher_id: int, data):
+    topic = get_own_topic(db, topic_id, teacher_id)
+    position = max((lesson.position for lesson in topic.lessons), default=0) + 1
+    lesson = Lesson(topic_id=topic.id, title=data.title, video_id=video_from_url(topic, data.url),
+                    terms=data.terms, notes=data.notes, position=position)
+    db.add(lesson)
+    db.commit()
+    db.refresh(lesson)
+    return lesson
+
+
+def update_lesson(db: Session, lesson_id: int, teacher_id: int, data):
+    lesson = get_own_lesson(db, lesson_id, teacher_id)
+    changes = data.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(status_code=400, detail="Nothing to update")
+    if "url" in changes:
+        lesson.video_id = video_from_url(lesson.topic, changes.pop("url"), lesson.id)
+    for field, value in changes.items():
+        setattr(lesson, field, value)
+    db.commit()
+    db.refresh(lesson)
+    return lesson
+
+
+def delete_lesson(db: Session, lesson_id: int, teacher_id: int):
+    lesson = get_own_lesson(db, lesson_id, teacher_id)
+    db.delete(lesson)       # its questions and results go with it (cascade)
+    db.commit()
+
+
+# ================= mini tests =================
+PASS_SHARE = 0.6            # 2 of 3 right answers = the lesson is passed
+
+
+def is_passed(score: int, total: int) -> bool:
+    return total == 0 or score >= total * PASS_SHARE
+
+
+def add_question(db: Session, lesson_id: int, teacher_id: int, data):
+    lesson = get_own_lesson(db, lesson_id, teacher_id)
+    options = [data.correct.strip()] + [w.strip() for w in data.wrong]
+    if len({o.lower() for o in options}) != len(options):
+        raise HTTPException(status_code=400, detail="Answer options must be different")
+    secrets.SystemRandom().shuffle(options)            # the right answer is not always first
+    position = max((q.position for q in lesson.questions), default=0) + 1
+    question = QuizQuestion(lesson_id=lesson.id, question=data.question, options=options,
+                            correct=options.index(data.correct.strip()), explanation=data.explanation,
+                            position=position)
+    db.add(question)
+    db.commit()
+    db.refresh(question)
+    return question
+
+
+def delete_question(db: Session, question_id: int, teacher_id: int):
+    question = db.get(QuizQuestion, question_id)
+    if question is None:
+        raise HTTPException(status_code=404, detail=f"Question {question_id} not found")
+    get_own_lesson(db, question.lesson_id, teacher_id)
+    db.delete(question)
+    db.commit()
+
+
+def check_quiz(db: Session, lesson_id: int, user, data):
+    """Checks the answers. For a student the best result is saved and the topic is started automatically."""
+    lesson = get_lesson(db, lesson_id)
+    questions = lesson.questions
+    if len(data.answers) != len(questions):
+        raise HTTPException(status_code=400, detail=f"Send {len(questions)} answers, one for every question")
+
+    results = []
+    for question, chosen in zip(questions, data.answers):
+        results.append({"question_id": question.id, "chosen": chosen, "correct": question.correct,
+                        "is_correct": chosen == question.correct, "explanation": question.explanation})
+    score = sum(r["is_correct"] for r in results)
+    answer = {"score": score, "total": len(questions), "passed": is_passed(score, len(questions)),
+              "saved": False, "best_score": None, "results": results}
+
+    if user is None or user.role != "student":
+        return answer
+    result = db.scalar(select(QuizResult).where(QuizResult.lesson_id == lesson.id,
+                                                QuizResult.student_id == user.id))
+    if result is None:
+        result = QuizResult(lesson_id=lesson.id, student_id=user.id, best_score=score, total=len(questions), tries=1)
+        db.add(result)
+    else:
+        result.best_score = max(result.best_score, score)
+        result.total = len(questions)
+        result.tries += 1
+    if lesson.topic.is_published and not find_enrollment(db, user.id, lesson.topic_id):
+        db.add(Enrollment(student_id=user.id, topic_id=lesson.topic_id))
+    db.commit()
+    answer.update(saved=True, best_score=result.best_score)
+    return answer
+
+
+def topic_progress(topic, student) -> dict:
+    """How much of a topic one student finished: passed lessons + solved problems."""
+    passed = [r.lesson_id for r in student.quiz_results
+              if r.lesson.topic_id == topic.id and is_passed(r.best_score, r.total)]
+    solved = {a.problem_id for a in student.attempts if a.is_correct and a.problem.topic_id == topic.id}
+    lessons_total, problems_total = len(topic.lessons), len(topic.problems)
+    steps = lessons_total + problems_total
+    done = len(passed) + len(solved)
+    return {"topic_id": topic.id, "title": topic.title, "grade": topic.grade,
+            "lessons_total": lessons_total, "lessons_passed": len(passed),
+            "problems_total": problems_total, "problems_solved": len(solved),
+            "percent": round(100 * done / steps) if steps else 0,
+            "enrolled": any(e.topic_id == topic.id for e in student.enrollments),
+            "passed_lesson_ids": passed}
+
+
+def student_topic_progress(db: Session, student_id: int, current_user, grade, topic_id):
+    student = get_user(db, student_id)
+    check_self_or_teacher(current_user, student_id)
+    if student.role != "student":
+        raise HTTPException(status_code=400, detail="This user is not a student")
+    stmt = select(Topic).where(Topic.is_published).order_by(Topic.id)
+    if grade is not None:
+        stmt = stmt.where(Topic.grade == grade)
+    if topic_id is not None:
+        stmt = stmt.where(Topic.id == topic_id)
+    if grade is None and topic_id is None:     # everything the student has started
+        started = {e.topic_id for e in student.enrollments}
+        return [topic_progress(t, student) for t in db.scalars(stmt).all() if t.id in started]
+    return [topic_progress(t, student) for t in db.scalars(stmt).all()]
+
+
+# ================= classes with an invite code =================
+CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O and 1/I, easy to read aloud
+
+
+def new_class_code(db: Session) -> str:
+    while True:
+        code = "".join(secrets.choice(CODE_LETTERS) for _ in range(6))
+        if not db.scalar(select(SchoolClass).where(SchoolClass.code == code)):
+            return code
+
+
+def get_class(db: Session, class_id: int):
+    school_class = db.get(SchoolClass, class_id)
+    if school_class is None:
+        raise HTTPException(status_code=404, detail=f"Class {class_id} not found")
+    return school_class
+
+
+def get_own_class(db: Session, class_id: int, teacher_id: int):
+    school_class = get_class(db, class_id)
+    if school_class.teacher_id != teacher_id:
+        raise HTTPException(status_code=403, detail="Only the teacher of this class can do this")
+    return school_class
+
+
+def create_class(db: Session, teacher_id: int, data):
+    check_role(db, teacher_id, "teacher")
+    name = data.name.strip()
+    if db.scalar(select(SchoolClass).where(SchoolClass.teacher_id == teacher_id,
+                                           func.lower(SchoolClass.name) == name.lower())):
+        raise HTTPException(status_code=409, detail="You already have a class with this name")
+    school_class = SchoolClass(name=name, grade=data.grade, code=new_class_code(db), teacher_id=teacher_id)
+    db.add(school_class)
+    db.commit()
+    db.refresh(school_class)
+    return school_class
+
+
+def list_classes(db: Session, current_user):
+    if current_user.role == "teacher":
+        return sorted(current_user.classes, key=lambda c: c.name)
+    return sorted((m.school_class for m in current_user.memberships), key=lambda c: c.name)
+
+
+def search_classes(db: Session, query: str):
+    """Students find their class by name ("7A"), then enter the code of exactly that class."""
+    stmt = (select(SchoolClass).where(SchoolClass.name.ilike(f"%{query.strip()}%"))
+            .order_by(SchoolClass.name, SchoolClass.id).limit(20))
+    return db.scalars(stmt).all()
+
+
+def add_member(db: Session, school_class, student_id: int):
+    if any(m.student_id == student_id for m in school_class.members):
+        raise HTTPException(status_code=409, detail="You are already in this class")
+    db.add(ClassMember(class_id=school_class.id, student_id=student_id))
+    db.commit()
+    db.refresh(school_class)
+    return school_class
+
+
+def join_class(db: Session, student_id: int, data):
+    """Join with the code only (any class)."""
+    check_role(db, student_id, "student")
+    school_class = db.scalar(select(SchoolClass).where(SchoolClass.code == data.code.strip().upper()))
+    if school_class is None:
+        raise HTTPException(status_code=404, detail="No class with this code. Check it with your teacher")
+    return add_member(db, school_class, student_id)
+
+
+def join_chosen_class(db: Session, class_id: int, student_id: int, data):
+    """Join the class chosen in search: the code must belong to this class."""
+    check_role(db, student_id, "student")
+    school_class = get_class(db, class_id)
+    if not secrets.compare_digest(school_class.code, data.code.strip().upper()):
+        raise HTTPException(status_code=403, detail="Wrong code for this class. Ask your teacher")
+    return add_member(db, school_class, student_id)
+
+
+def student_class_view(db: Session, class_id: int, student):
+    """A student's page of their class: homework with deadlines, the grade's topics and overall progress."""
+    school_class = get_class(db, class_id)
+    if not any(m.student_id == student.id for m in school_class.members):
+        raise HTTPException(status_code=403, detail="You are not in this class")
+    solved_ids = solved_problem_ids(db, student.id)
+    homework = []
+    for a in sorted(school_class.assignments, key=lambda a: a.due_at):
+        status, solved, total = assignment_status(a, student.id, solved_ids)
+        homework.append({"assignment_id": a.id, "title": a.title, "topic_id": a.topic_id,
+                         "topic_title": a.topic.title, "class_id": school_class.id,
+                         "class_name": school_class.name, "due_at": a.due_at,
+                         "status": status, "solved": solved, "total": total})
+    topics = []
+    if school_class.grade:
+        stmt = select(Topic).where(Topic.is_published, Topic.grade == school_class.grade).order_by(Topic.id)
+        topics = [topic_progress(t, student) for t in db.scalars(stmt).all()]
+    percent = round(sum(t["percent"] for t in topics) / len(topics)) if topics else 0
+    return {"id": school_class.id, "name": school_class.name, "grade": school_class.grade,
+            "teacher_name": school_class.teacher_name, "member_count": school_class.member_count,
+            "homework": homework, "topics": topics, "percent": percent}
+
+
+def remove_member(db: Session, class_id: int, student_id: int, current_user):
+    school_class = get_class(db, class_id)
+    # the teacher can remove anyone; a student can only leave by themselves
+    if current_user.id not in (school_class.teacher_id, student_id):
+        raise HTTPException(status_code=403, detail="You can't remove other students")
+    member = next((m for m in school_class.members if m.student_id == student_id), None)
+    if member is None:
+        raise HTTPException(status_code=404, detail="This student is not in the class")
+    db.delete(member)
+    db.commit()
+
+
+def delete_class(db: Session, class_id: int, teacher_id: int):
+    school_class = get_own_class(db, class_id, teacher_id)
+    db.delete(school_class)  # its homework stays and becomes homework for the whole topic
+    db.commit()
+
+
+def new_code(db: Session, class_id: int, teacher_id: int):
+    school_class = get_own_class(db, class_id, teacher_id)
+    school_class.code = new_class_code(db)   # the old code stops working
+    db.commit()
+    db.refresh(school_class)
+    return school_class
+
+
+def class_detail(db: Session, class_id: int, teacher_id: int):
+    school_class = get_own_class(db, class_id, teacher_id)
+    homework = sorted(school_class.assignments, key=lambda a: a.due_at)
+    members = []
+    for member in sorted(school_class.members, key=lambda m: m.student.name):
+        student = member.student
+        solved_ids = {a.problem_id for a in student.attempts if a.is_correct}
+        done = sum(1 for a in homework if assignment_status(a, student.id, solved_ids)[0] == "completed")
+        members.append({"student_id": student.id, "name": student.name,
+                        "total_score": sum(a.points for a in student.attempts),
+                        "solved": len(solved_ids), "homework_done": done, "homework_total": len(homework)})
+    members.sort(key=lambda m: -m["total_score"])
+    return {"id": school_class.id, "name": school_class.name, "grade": school_class.grade,
+            "code": school_class.code, "member_count": len(members), "members": members, "homework": homework}
+
+
+# ================= mistakes and practice =================
+def problem_state(problem, attempts) -> str:
+    if any(a.is_correct for a in attempts):
+        return "solved"
+    if len(attempts) >= problem.max_attempts:
+        return "failed"
+    return "available"
+
+
+def student_mistakes(db: Session, student_id: int, current_user):
+    student = get_user(db, student_id)
+    check_self_or_teacher(current_user, student_id)
+    by_problem = defaultdict(list)
+    for attempt in sorted(student.attempts, key=lambda a: (a.created_at, a.id)):
+        by_problem[attempt.problem_id].append(attempt)
+
+    result = []
+    for problem_id, attempts in by_problem.items():
+        wrong = [a.answer for a in attempts if not a.is_correct]
+        if not wrong:
+            continue
+        problem = attempts[0].problem
+        state = problem_state(problem, attempts)
+        result.append({
+            "problem_id": problem.id, "topic_id": problem.topic_id, "topic_title": problem.topic.title,
+            "question": problem.question, "difficulty": problem.difficulty, "status": state,
+            "wrong_answers": wrong, "hint": problem.hint, "graph": problem.graph,
+            "correct_answer": problem.answer if state != "available" else None,
+        })
+    # unfinished and failed problems first: they need work
+    order = {"available": 0, "failed": 1, "solved": 2}
+    return sorted(result, key=lambda m: (order[m["status"]], m["problem_id"]))
+
+
+def practice(db: Session, problem_id: int, student_id: int, data):
+    """Try a finished problem again for practice: nothing is saved and no points are given."""
+    problem = get_problem(db, problem_id)
+    check_role(db, student_id, "student")
+    attempts = db.scalars(select(Attempt).where(Attempt.problem_id == problem_id,
+                                                Attempt.student_id == student_id)).all()
+    if problem_state(problem, attempts) == "available":
+        raise HTTPException(status_code=409, detail="Use your normal attempts first")
+    is_correct = answers_match(data.answer, problem.answer)
+    message = "Correct! Well done." if is_correct else "Not yet. Compare with the correct answer."
+    return {"is_correct": is_correct, "message": message, "correct_answer": problem.answer}
+
+
+# ================= achievements and activity =================
+ACHIEVEMENTS = [
+    ("first_step", "First step", "Solve your first problem", 1),
+    ("ten_solved", "Ten in the bag", "Solve 10 problems", 10),
+    ("sharp_eye", "Sharp eye", "Solve 5 problems on the first try", 5),
+    ("streak", "On a roll", "Give 3 correct answers in a row", 3),
+    ("hard_nut", "Hard nut", "Solve a hard problem", 1),
+    ("topic_master", "Topic master", "Solve every problem in a topic", 1),
+    ("on_time", "Right on time", "Finish a homework before the deadline", 1),
+]
+
+
+def student_achievements(db: Session, student_id: int, current_user):
+    student = get_user(db, student_id)
+    check_self_or_teacher(current_user, student_id)
+    attempts = sorted(student.attempts, key=lambda a: (a.created_at, a.id))
+    correct = [a for a in attempts if a.is_correct]
+    solved_ids = {a.problem_id for a in correct}
+
+    best_streak = streak = 0
+    for attempt in attempts:
+        streak = streak + 1 if attempt.is_correct else 0
+        best_streak = max(best_streak, streak)
+
+    topics_done = sum(1 for e in student.enrollments
+                      if e.topic.problems and all(p.id in solved_ids for p in e.topic.problems))
+
+    solved_at = {a.problem_id: as_utc(a.created_at) for a in correct}
+    on_time = 0
+    for assignment in visible_assignments(student):
+        ids = assignment.problem_ids
+        if ids and all(i in solved_at for i in ids) and max(solved_at[i] for i in ids) <= as_utc(assignment.due_at):
+            on_time += 1
+
+    progress = {
+        "first_step": len(solved_ids),
+        "ten_solved": len(solved_ids),
+        "sharp_eye": sum(1 for a in correct if a.attempt_number == 1),
+        "streak": best_streak,
+        "hard_nut": sum(1 for a in correct if a.problem.difficulty == "hard"),
+        "topic_master": topics_done,
+        "on_time": on_time,
+    }
+    return [{"key": key, "title": title, "description": description, "goal": goal,
+             "progress": min(progress[key], goal), "earned": progress[key] >= goal}
+            for key, title, description, goal in ACHIEVEMENTS]
+
+
+def student_activity(db: Session, student_id: int, current_user, days: int):
+    student = get_user(db, student_id)
+    check_self_or_teacher(current_user, student_id)
+    today = now().date()
+    first = today - timedelta(days=days - 1)
+    counts = {first + timedelta(days=i): {"attempts": 0, "solved": 0} for i in range(days)}
+    for attempt in student.attempts:
+        day = as_utc(attempt.created_at).date()
+        if day in counts:
+            counts[day]["attempts"] += 1
+            counts[day]["solved"] += int(attempt.is_correct)
+    return [{"day": day, **values} for day, values in counts.items()]

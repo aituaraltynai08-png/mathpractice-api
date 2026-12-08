@@ -7,7 +7,8 @@ from app import services
 from app.auth import get_current_user
 from app.database import get_db
 from app.models import User
-from app.schemas import AttemptCreate, AttemptOut, AttemptResult, ProblemOut, ProblemUpdate, ResetResult
+from app.schemas import (AttemptCreate, AttemptOut, AttemptResult, PracticeCreate, PracticeResult, ProblemOut,
+                         ProblemUpdate, ResetResult)
 
 router = APIRouter(tags=["Problems and attempts"])
 
@@ -45,3 +46,9 @@ def list_attempts(student_id: Optional[int] = None, problem_id: Optional[int] = 
                   is_correct: Optional[bool] = None, db: Session = Depends(get_db),
                   current_user: User = Depends(get_current_user)):
     return services.list_attempts(db, current_user, student_id, problem_id, is_correct)
+
+
+@router.post("/problems/{problem_id}/practice", response_model=PracticeResult)
+def practice(problem_id: int, data: PracticeCreate, db: Session = Depends(get_db),
+             current_user: User = Depends(get_current_user)):
+    return services.practice(db, problem_id, current_user.id, data)

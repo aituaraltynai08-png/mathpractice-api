@@ -3,7 +3,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.routers import assignments, auth, problems, topics, users
+from app.routers import assignments, auth, classes, lessons, problems, topics, users
 
 app = FastAPI(title="MathPractice API")
 
@@ -32,6 +32,8 @@ app.include_router(users.router)
 app.include_router(topics.router)
 app.include_router(problems.router)
 app.include_router(assignments.router)
+app.include_router(lessons.router)
+app.include_router(classes.router)
 
 
 @app.get("/")

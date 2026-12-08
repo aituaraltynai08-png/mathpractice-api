@@ -1,19 +1,23 @@
 # MathPractice
 
-A math practice platform for grades 5–11. Teachers create topics and problems, publish them and give homework
-with deadlines. Students register, enroll in topics, unlock levels (easy -> medium -> hard), solve problems
-with instant checking, and track their progress.
+A math learning platform for grades 5–11, in the spirit of Khan Academy. Every grade has 10 ready-made topics.
+A topic is split into lessons: key terms, a YouTube video, lesson notes and a mini test. At the end of the topic
+there is homework: problems from easy to hard with instant checking. Students find their class by its name and
+join with the teacher's code; then they see the lessons of their grade, homework, deadlines and their progress.
 
 **Live app:** https://mathpractice-web.onrender.com
 **API docs:** https://mathpractice-api.onrender.com/docs
 
 Demo users (password `password123`): `teacher@mail.kz`, `teacher2@mail.kz`, `student1@mail.kz`, `student2@mail.kz`.
+Demo class 7A (grade 7) has the invite code `MATH7A`.
+To add the course to a database that already has data: `python -m app.load_curriculum` (Render runs it on every start).
 The free server sleeps when unused, so the first request can take about a minute.
 
 ## Stack
 
 - Backend: FastAPI, Pydantic, SQLAlchemy, Alembic, PostgreSQL, JWT (PyJWT), bcrypt
-- Frontend: plain HTML, CSS and JavaScript (`fetch` to the API)
+- Frontend: plain HTML, CSS and JavaScript (`fetch` to the API), KaTeX for formulas, function-plot for graphs
+- Tests: pytest + FastAPI TestClient on a separate SQLite file
 - Hosting: Render (database, backend and static frontend, described in `render.yaml`)
 
 ## Project structure
@@ -25,11 +29,20 @@ The free server sleeps when unused, so the first request can take about a minute
   - `models.py` - tables and relationships
   - `schemas.py` - Pydantic models
   - `services.py` - business logic and access rules
-  - `routers/` - endpoints (auth, users, topics, problems, assignments)
+  - `routers/` - endpoints (auth, users, topics, problems, assignments, lessons and tests, classes)
+  - `curriculum/` - the ready-made course: `grade5.py` … `grade11.py` (topics, lessons, tests, problems)
+  - `load_curriculum.py` - puts the course into the database, skips what already exists
   - `seed.py` - demo data
-- `alembic/versions/` - migrations (0001 tables, 0002 homework, 0003 password hash, 0004 problem graphs)
-- `frontend/` - `index.html`, `style.css`, `app.js`, `config.js` (backend address),
-  `vendor/function-plot.js` (graph library, MIT license)
+- `alembic/versions/` - migrations (0001 tables, 0002 homework, 0003 password hash, 0004 problem graphs,
+  0005 theory, video lessons and classes, 0006 lesson notes, terms and tests, class grade)
+- `frontend/` - `index.html`, `style.css`, `config.js` (backend address) and `js/`:
+  - `core.js` - `api()` helper, shared helpers, navigation
+  - `math.js` - graphs, formulas (theory), YouTube player, activity chart
+  - `pages/` - one file per page: `home`, `grade`, `topic` (lessons + homework), `dashboard`, `classes`,
+    `mistakes`, `topics` (search), `auth`
+  - `router.js` - picks the page from the address (`#/topic/2/theory`), loaded last
+  - `vendor/` - function-plot (MIT) and KaTeX (MIT)
+- `tests/` - API tests
 - `render.yaml` - deployment blueprint
 
 ## Run locally
@@ -53,6 +66,14 @@ The free server sleeps when unused, so the first request can take about a minute
    ```
    Open http://localhost:8080 (or use VS Code Live Server on port 5500).
 
+## Tests
+
+```
+pip install -r requirements-dev.txt
+python -m pytest
+```
+The tests use their own SQLite file (`test.db`) with fresh demo data, so the PostgreSQL data is not touched.
+
 ## Deploy (Render)
 
 `render.yaml` creates three things: a PostgreSQL database, the backend web service and the static frontend.
@@ -73,13 +94,26 @@ On Render: New -> Blueprint -> choose this repository -> Apply.
   like in Desmos. Teachers see a live preview while typing it.
 - Teachers: create topics, add and delete problems, publish, give homework with a deadline, see per-problem
   statistics and a homework report for every enrolled student.
+- Courses: the home page shows grades 5–11; a grade page lists its 10+ topics (with progress for a student).
+- Lessons: key terms, a YouTube video (the player loads only after a click; until the teacher adds a link there is a
+  "Find a video on YouTube" button), lesson notes with formulas (KaTeX) and a 3-question mini test.
+  2 of 3 right answers pass the lesson. Guests can try tests too, only a student's best result is saved.
+- Homework: problems of the topic (easy -> medium -> hard), and homework with a deadline that a teacher gives to a class.
+- Classes: a class has a name and a grade ("7A", grade 7). A student types the class name, picks it and enters its code.
+  The class page shows the lessons of that grade, homework, deadlines and a progress slider.
+- My learning: upcoming deadlines, started topics, activity chart (correct/wrong answers for 14 days), badges.
+- Teachers: paste a YouTube link into any lesson, edit terms and notes, add test questions and lessons, give
+  homework to a class, see reports and every student's progress in the class.
+- Mistakes: every wrong answer, with a hint and (when finished) the right answer; finished problems can be practised again.
+- Answers: "5" = "5.0", "3/4" = "0.75", "−3" with a typographic minus works too.
 - Errors from the API (401, 403, 409, 422) are shown next to the form; an expired token sends the user to login.
 
 ## Access rules
 
 - 401: not logged in, wrong email or password, invalid or expired token.
 - 403: logged in but not allowed (wrong role, or not your topic / account / data).
-- Teachers change only their own topics, problems and homework. Students see only their own progress and attempts.
+- Teachers change only their own topics, problems, homework, videos and classes.
+- Students join classes only with a code and can leave a class themselves. Students see only their own progress and attempts.
 
 ## Debugging and AI use
 
